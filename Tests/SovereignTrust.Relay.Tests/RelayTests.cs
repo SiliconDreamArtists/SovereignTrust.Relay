@@ -164,21 +164,21 @@ public sealed class RelayTests : IDisposable
     }
 
     [Fact]
-    public async Task AcceptedInteractionPreservesIdAndDefers()
+    public async Task AcceptedInteractionPreservesIdAndAcknowledgesQueue()
     {
         var dispatcher = new StubDispatcher();
         var response = Assert.IsType<JsonResult>(await Relay(dispatcher).RunDiscordRelayAsync(
             Request("{\"type\":2,\"id\":\"123\"}")));
-        Assert.Equal(5, JObject.FromObject(response.Value!).Value<int>("type"));
+        Assert.Equal(4, JObject.FromObject(response.Value!).Value<int>("type"));
         Assert.Equal("123", JObject.Parse(dispatcher.Message!)["Result"]!.Value<string>("id"));
     }
 
     [Fact]
-    public async Task StorageFailureReturns503()
+    public async Task StorageFailureReturnsUnknownOutcome()
     {
         var result = await Relay(new StubDispatcher { Throw = true }).RunDiscordRelayAsync(
             Request("{\"type\":2,\"id\":\"123\"}"));
-        Assert.Equal(503, Assert.IsType<StatusCodeResult>(result).StatusCode);
+        Assert.Equal(4, JObject.FromObject(Assert.IsType<JsonResult>(result).Value!).Value<int>("type"));
     }
 
     [Fact]
@@ -186,7 +186,7 @@ public sealed class RelayTests : IDisposable
     {
         var result = await Relay(new StubDispatcher { Wait = true }).RunDiscordRelayAsync(
             Request("{\"type\":2,\"id\":\"123\"}"));
-        Assert.Equal(503, Assert.IsType<StatusCodeResult>(result).StatusCode);
+        Assert.Equal(4, JObject.FromObject(Assert.IsType<JsonResult>(result).Value!).Value<int>("type"));
     }
 
     [Theory]
@@ -223,7 +223,9 @@ public sealed class RelayTests : IDisposable
         var receipts = new MemoryReceipts();
         var queue = new MemoryQueue { Fail = true };
         var dispatcher = new InteractionDispatcher(receipts, queue);
-        await Assert.ThrowsAsync<IOException>(() => dispatcher.DispatchAsync("123", "message", default));
+        var failure = await Assert.ThrowsAsync<DispatchException>(() => dispatcher.DispatchAsync("123", "message", default));
+        Assert.Equal(QueueDisposition.Unknown, failure.Disposition);
+        Assert.IsType<IOException>(failure.InnerException);
         Assert.False(receipts.Done);
         queue.Fail = false;
         Assert.Equal(DispatchResult.Accepted, await dispatcher.DispatchAsync("123", "message", default));
@@ -238,6 +240,22 @@ public sealed class RelayTests : IDisposable
         Assert.Equal(DispatchResult.Busy, await new InteractionDispatcher(
             new MemoryReceipts { Busy = true }, queue).DispatchAsync("123", "message", default));
         Assert.Equal(0, queue.Count);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, QueueDisposition.NotQueued, 0)]
+    [InlineData(false, true, false, QueueDisposition.Queued, 1)]
+    [InlineData(false, true, true, QueueDisposition.Queued, 0)]
+    public async Task ReceiptFailurePreservesKnownQueueDisposition(bool failAcquire, bool failDispose,
+        bool completed, QueueDisposition expected, int sends)
+    {
+        var receipts = new MemoryReceipts { FailAcquire = failAcquire, FailDispose = failDispose, Done = completed };
+        var queue = new MemoryQueue();
+        var failure = await Assert.ThrowsAsync<DispatchException>(() =>
+            new InteractionDispatcher(receipts, queue).DispatchAsync("123", "payload", default));
+        Assert.Equal(expected, failure.Disposition);
+        Assert.IsType<IOException>(failure.InnerException);
+        Assert.Equal(sends, queue.Count);
     }
 
     private sealed class FixedClock : TimeProvider
@@ -268,14 +286,14 @@ public sealed class RelayTests : IDisposable
     }
     private sealed class MemoryReceipts : IReceiptStore
     {
-        public bool Done, Busy;
+        public bool Done, Busy, FailAcquire, FailDispose;
         public Task<IReceipt?> AcquireAsync(string id, CancellationToken token) =>
-            Task.FromResult<IReceipt?>(Busy ? null : new Receipt(this));
+            FailAcquire ? throw new IOException("receipt unavailable") : Task.FromResult<IReceipt?>(Busy ? null : new Receipt(this));
         private sealed class Receipt(MemoryReceipts store) : IReceipt
         {
             public bool Completed => store.Done;
             public Task CompleteAsync(CancellationToken token) { store.Done = true; return Task.CompletedTask; }
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+            public ValueTask DisposeAsync() => store.FailDispose ? throw new IOException("release unavailable") : ValueTask.CompletedTask;
         }
     }
 }
@@ -318,7 +336,9 @@ public sealed class StorageTests
             }
             var first = new InteractionDispatcher(firstStore, new AzureMessageQueue(queue));
             // Queue does not exist: failure must not permanently claim the ID.
-            await Assert.ThrowsAsync<Azure.RequestFailedException>(() => first.DispatchAsync("123", "payload", default));
+            var failure = await Assert.ThrowsAsync<DispatchException>(() => first.DispatchAsync("123", "payload", default));
+            Assert.Equal(QueueDisposition.Unknown, failure.Disposition);
+            Assert.IsType<Azure.RequestFailedException>(failure.InnerException);
             await queue.CreateAsync();
             Assert.Equal(DispatchResult.Accepted, await first.DispatchAsync("123", "payload", default));
             var second = new InteractionDispatcher(secondStore, new AzureMessageQueue(queue));

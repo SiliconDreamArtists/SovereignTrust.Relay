@@ -53,7 +53,11 @@ public sealed class HttpTests : IDisposable
         await using var host = CreateHost(); using var client = host.CreateClient();
         var response = await client.SendAsync(Signed($"{{\"type\":{type},\"id\":\"123\"}}"));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal(5, JObject.Parse(await response.Content.ReadAsStringAsync()).Value<int>("type"));
+        var json = JObject.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(4, json.Value<int>("type"));
+        Assert.Equal("Your request was queued for processing.", json["data"]!.Value<string>("content"));
+        Assert.Equal(0, json["data"]!.Value<int>("flags"));
+        Assert.Empty((JArray)json["data"]!["allowed_mentions"]!["parse"]!);
         Assert.Equal("123", JObject.Parse(host.Dispatcher.Message!)["Result"]!.Value<string>("id"));
     }
 
@@ -112,16 +116,46 @@ public sealed class HttpTests : IDisposable
     }
 
     [Fact]
-    public async Task StorageDeadlineAndFailureAre503()
+    public async Task StorageDeadlineAndFailureReturnVisibleUnknownOutcome()
     {
         await using var host = CreateHost(); using var client = host.CreateClient();
         host.Dispatcher.Fail = true;
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.SendAsync(Signed("{\"type\":2,\"id\":\"123\"}"))).StatusCode);
+        await AssertUnknown(await client.SendAsync(Signed("{\"type\":2,\"id\":\"123\"}")));
         host.Dispatcher.Fail = false; host.Dispatcher.Wait = true;
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.SendAsync(Signed("{\"type\":2,\"id\":\"124\"}"))).StatusCode);
+        await AssertUnknown(await client.SendAsync(Signed("{\"type\":2,\"id\":\"124\"}")));
         Assert.InRange(elapsed.Elapsed.TotalSeconds, 1.8, 3.5); // Test-host scheduling tolerance, not a production latency guarantee.
         Assert.True(host.Dispatcher.Canceled);
+    }
+
+    private static async Task AssertUnknown(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = JObject.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(4, json.Value<int>("type"));
+        Assert.Equal("I could not confirm whether this request was queued. Please check before trying again.", json["data"]!.Value<string>("content"));
+        Assert.Equal(64, json["data"]!.Value<int>("flags"));
+        Assert.Empty((JArray)json["data"]!["allowed_mentions"]!["parse"]!);
+    }
+
+    [Theory]
+    [InlineData(DispatchResult.Duplicate, null, "Your request was already queued for processing.", 0)]
+    [InlineData(DispatchResult.Busy, null, "This request is already being handled; queue submission is not yet confirmed.", 64)]
+    [InlineData(DispatchResult.Accepted, QueueDisposition.NotQueued, "I could not queue this attempt. Please try again.", 64)]
+    [InlineData(DispatchResult.Accepted, QueueDisposition.Unknown, "I could not confirm whether this request was queued. Please check before trying again.", 64)]
+    [InlineData(DispatchResult.Accepted, QueueDisposition.Queued, "Your request was queued for processing.", 0)]
+    public async Task DispositionMessagesAreSafe(DispatchResult result, QueueDisposition? failure, string content, int flags)
+    {
+        await using var host = CreateHost(); using var client = host.CreateClient();
+        host.Dispatcher.Result = result; host.Dispatcher.Failure = failure;
+        var response = await client.SendAsync(Signed("{\"type\":2,\"id\":\"123\"}"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var json = JObject.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(4, json.Value<int>("type"));
+        Assert.Equal(content, json["data"]!.Value<string>("content"));
+        Assert.Equal(flags, json["data"]!.Value<int>("flags"));
+        Assert.Empty((JArray)json["data"]!["allowed_mentions"]!["parse"]!);
+        Assert.DoesNotContain("isolated storage failure", json.ToString());
     }
 
     [Theory]
@@ -179,12 +213,15 @@ public sealed class HttpTests : IDisposable
     private sealed class Dispatcher : IInteractionDispatcher
     {
         public int Calls; public string? Message; public bool Fail, Wait, Canceled;
+        public DispatchResult Result = DispatchResult.Accepted;
+        public QueueDisposition? Failure;
         public async Task<DispatchResult> DispatchAsync(string id, string message, CancellationToken cancellationToken)
         {
             Calls++; Message = message; if (Fail) throw new IOException("isolated storage failure");
+            if (Failure is { } failure) throw new DispatchException(failure, new IOException("isolated storage failure"));
             try { if (Wait) await Task.Delay(Timeout.Infinite, cancellationToken); }
             catch (OperationCanceledException) { Canceled = true; throw; }
-            return DispatchResult.Accepted;
+            return Result;
         }
     }
 }

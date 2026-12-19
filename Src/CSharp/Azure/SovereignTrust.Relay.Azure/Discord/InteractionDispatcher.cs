@@ -6,6 +6,12 @@ using Azure.Storage.Queues;
 namespace SovereignTrust.Relay.Azure.Azure.Discord;
 
 public enum DispatchResult { Accepted, Duplicate, Busy }
+public enum QueueDisposition { NotQueued, Unknown, Queued }
+public sealed class DispatchException(QueueDisposition disposition, Exception innerException)
+    : Exception("Interaction dispatch failed.", innerException)
+{
+    public QueueDisposition Disposition { get; } = disposition;
+}
 public interface IInteractionDispatcher { Task<DispatchResult> DispatchAsync(string id, string message, CancellationToken cancellationToken); }
 public interface IMessageQueue { Task SendAsync(string message, CancellationToken cancellationToken); }
 public interface IReceiptStore { Task<IReceipt?> AcquireAsync(string id, CancellationToken cancellationToken); }
@@ -18,13 +24,24 @@ public sealed class InteractionDispatcher(IReceiptStore receipts, IMessageQueue 
 {
     public async Task<DispatchResult> DispatchAsync(string id, string message, CancellationToken cancellationToken)
     {
-        await using var receipt = await receipts.AcquireAsync(id, cancellationToken);
-        if (receipt is null) return DispatchResult.Busy;
-        if (receipt.Completed) return DispatchResult.Duplicate;
-        await queue.SendAsync(message, cancellationToken);
-        // Mark only after confirmed enqueue. Failures remain retryable.
-        await receipt.CompleteAsync(cancellationToken);
-        return DispatchResult.Accepted;
+        var disposition = QueueDisposition.NotQueued;
+        try
+        {
+            await using var receipt = await receipts.AcquireAsync(id, cancellationToken);
+            if (receipt is null) return DispatchResult.Busy;
+            if (receipt.Completed)
+            {
+                disposition = QueueDisposition.Queued;
+                return DispatchResult.Duplicate;
+            }
+            disposition = QueueDisposition.Unknown;
+            await queue.SendAsync(message, cancellationToken);
+            disposition = QueueDisposition.Queued;
+            // Mark only after confirmed enqueue. Failures remain retryable.
+            await receipt.CompleteAsync(cancellationToken);
+            return DispatchResult.Accepted;
+        }
+        catch (Exception ex) { throw new DispatchException(disposition, ex); }
     }
 }
 public sealed class AzureMessageQueue(QueueClient queue) : IMessageQueue

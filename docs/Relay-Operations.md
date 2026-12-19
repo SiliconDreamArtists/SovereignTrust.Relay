@@ -8,7 +8,7 @@ Publish the Web project, then start `dotnet SovereignTrust.Relay.Azure.dll` from
 
 | Method/path | Contract |
 | --- | --- |
-| POST /api/discordrelay | Public ingress, mandatory Discord Ed25519 signature; valid signed ping responds type1 without storage. Types2/3/5 enqueue then respond type5. |
+| POST /api/discordrelay | Public ingress, mandatory Discord Ed25519 signature; valid signed ping responds type1 without storage. Valid types2/3/5 receive a visible type4 message after queue disposition. |
 | POST /api/Ed25519SignFunction | Disabled404 by default; enabled local/test-only signer additionally requires x-functions-key. |
 | GET /api/GenerateEd25519KeyPair | Same flag/key boundary; returns a newly generated disposable test key only. |
 | GET /healthz | Shallow process readiness; proves neither queue access nor callback integration. |
@@ -37,7 +37,7 @@ Before functional acceptance, owner provisions queue and private receipt contain
 
 Signatures accept timestamps up to300 seconds old and30 seconds future. Strict UTF8 input is bounded to65536 decoded characters, serialized Signal to48KiB UTF8. Discord types2/3/5 require positive ulong interaction ID and preserve it as Result.id. Two-second processing budget covers body and storage; cleanup adds at most150ms. SDK retries disabled. Platform scheduling/restart/network can exceed Discord's three-second deadline: measure fresh live latency and shared-plan capacity.
 
-Fifteen-second Blob leases serialize simultaneous handlers across instances. Queue send precedes receipt completion; completed duplicates return deferred response without resend; held lease/unavailable storage/cancellation503. Lease release is bounded and expiration recovers crashes. Receipts contain no payload/token and remain retained; any lifecycle policy is at least seven days.
+Fifteen-second Blob leases serialize simultaneous handlers across instances. Queue send precedes receipt completion; completed duplicates acknowledge an already queued request without resend. Confirmed sends acknowledge queue submission, not completed downstream processing. A subsequent receipt-completion or cleanup failure does not erase confirmed enqueue. Held leases return an ephemeral in-progress/unconfirmed message; pre-send failures say this attempt could not be queued; send errors, cancellation during dispatch and otherwise unknown outcomes explicitly say submission could not be confirmed, rather than claiming failure or encouraging blind retries. These validated interactions return HTTP200/type4 with mention parsing disabled; Busy, definite failure and unknown messages use ephemeral flags64, while confirmed successes retain default visibility. Body-read timeout/client cancellation before dispatch remains503; signature, validation and size-limit rejection statuses are unchanged. Lease release is bounded and expiration recovers crashes. Receipts contain no payload/token and remain retained; any lifecycle policy is at least seven days.
 
 Queue send and receipt completion are not a transaction. Lost send response or failed completion can enqueue duplicates on retry. Delivery is at least once. Every consuming system must persist Result.id and atomically couple dedup completion with side effects or use destination API idempotency. Relay tests do not establish consumer idempotency. No receipt logic change claims exactly once.
 

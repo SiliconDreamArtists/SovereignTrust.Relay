@@ -40,7 +40,9 @@ public sealed class RecoveryTests
     {
         var store = new Receipts { FailCompletion = true }; var queue = new Queue();
         var dispatcher = new InteractionDispatcher(store, queue);
-        await Assert.ThrowsAsync<IOException>(() => dispatcher.DispatchAsync("123", "payload", default));
+        var completionFailure = await Assert.ThrowsAsync<DispatchException>(() => dispatcher.DispatchAsync("123", "payload", default));
+        Assert.Equal(QueueDisposition.Queued, completionFailure.Disposition);
+        Assert.IsType<IOException>(completionFailure.InnerException);
         Assert.Equal(1, queue.Sends); Assert.False(store.Done);
         store.FailCompletion = false;
         Assert.Equal(DispatchResult.Accepted, await dispatcher.DispatchAsync("123", "payload", default));
@@ -48,7 +50,9 @@ public sealed class RecoveryTests
         Assert.Equal(DispatchResult.Duplicate, await dispatcher.DispatchAsync("123", "payload", default));
         var ambiguous = new Queue { Ambiguous = true }; store = new Receipts();
         dispatcher = new(store, ambiguous);
-        await Assert.ThrowsAsync<IOException>(() => dispatcher.DispatchAsync("124", "payload", default));
+        var sendFailure = await Assert.ThrowsAsync<DispatchException>(() => dispatcher.DispatchAsync("124", "payload", default));
+        Assert.Equal(QueueDisposition.Unknown, sendFailure.Disposition);
+        Assert.IsType<IOException>(sendFailure.InnerException);
         Assert.Equal(1, ambiguous.Sends); Assert.False(store.Done);
         ambiguous.Ambiguous = false;
         Assert.Equal(DispatchResult.Accepted, await dispatcher.DispatchAsync("124", "payload", default));

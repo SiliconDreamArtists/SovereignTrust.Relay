@@ -59,9 +59,31 @@ public sealed class DiscordRelay(ILogger<DiscordRelay> logger, RelaySettings set
             var json = signal.ToJson();
             if (Encoding.UTF8.GetByteCount(json) > 48 * 1024)
                 return new StatusCodeResult(StatusCodes.Status413PayloadTooLarge);
-            var result = await dispatcher.DispatchAsync(interactionId.ToString(CultureInfo.InvariantCulture), json, deadline.Token);
-            if (result == DispatchResult.Busy) return new StatusCodeResult(StatusCodes.Status503ServiceUnavailable);
-            return new JsonResult(new { type = 5 });
+            try
+            {
+                var result = await dispatcher.DispatchAsync(interactionId.ToString(CultureInfo.InvariantCulture), json, deadline.Token);
+                return result switch
+                {
+                    DispatchResult.Accepted => Message("Your request was queued for processing."),
+                    DispatchResult.Duplicate => Message("Your request was already queued for processing."),
+                    _ => Message("This request is already being handled; queue submission is not yet confirmed.", true)
+                };
+            }
+            catch (DispatchException ex)
+            {
+                logger.LogError(ex, "Discord interaction dispatch failed with queue disposition {Disposition}.", ex.Disposition);
+                return ex.Disposition switch
+                {
+                    QueueDisposition.Queued => Message("Your request was queued for processing."),
+                    QueueDisposition.NotQueued => Message("I could not queue this attempt. Please try again.", true),
+                    _ => UnknownOutcome()
+                };
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Discord interaction queue submission could not be confirmed.");
+                return UnknownOutcome();
+            }
         }
         catch (DecoderFallbackException) { return new BadRequestObjectResult("Invalid UTF-8."); }
         catch (OperationCanceledException)
@@ -75,4 +97,13 @@ public sealed class DiscordRelay(ILogger<DiscordRelay> logger, RelaySettings set
             return new StatusCodeResult(StatusCodes.Status503ServiceUnavailable);
         }
     }
+
+    private static JsonResult UnknownOutcome() => Message(
+        "I could not confirm whether this request was queued. Please check before trying again.", true);
+
+    private static JsonResult Message(string content, bool ephemeral = false) => new(new
+    {
+        type = 4,
+        data = new { content, flags = ephemeral ? 64 : 0, allowed_mentions = new { parse = Array.Empty<string>() } }
+    });
 }

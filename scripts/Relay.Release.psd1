@@ -7,14 +7,14 @@
     Audience = 'api://AzureADTokenExchange'
     Package = @{
         BuildWorkflowPath = '.github/workflows/main_publish_sda-relay-dev.yml'
-        SourceCommit = 'f0325ec5133d333217c92208d19a5922bedfbb00'
-        SourceTree = '81fead85696127e2b9406da4412f422b0d068939'
-        SourceRef = 'refs/heads/main'
-        BuildRunId = '45788694095'
-        ArtifactId = '15101132737'
+        SourceCommit = '42929ebf1539a26f0e24af8af75c099d0751de47'
+        SourceTree = '4d4aeaa84e39ac6d7edc07df4685435b2f28acd3'
+        SourceRef = 'refs/heads/agents/relay-discord-ack-01'
+        BuildRunId = '50538957426'
+        ArtifactId = '17329404054'
         ArtifactName = 'relay-manual-package'
-        WrapperSha256 = '6DF744213B1798A97737C5E966D140A65356226D7FB07B2BC613E3F9C0D7B096'
-        Sha256 = '586EEF9E48BAC9C01D5E4E0C342C220520A84892D389B6985B4788A7D41CABBB'
+        WrapperSha256 = 'FEB358F5CE09440ECC33FD294D130EE3EF1AE29DA210D89C7E1987CD9D8CA712'
+        Sha256 = '26351FFB79160FA03329DFCE454D6054F33D3FC1109A382471D3E1E60ED3FFB4'
     }
     Stages = @{
         dev = @{
